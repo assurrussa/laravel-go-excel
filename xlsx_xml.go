@@ -12,9 +12,14 @@ import (
 	"strings"
 )
 
+const maxXMLTokens = 64 << 20
+
 // sheetio uses RawToken for large worksheets and shared strings. Validate
 // the XML as a stream first so that truncation cannot look like a valid EOF.
-type xmlCheck struct{ remaining int }
+type xmlCheck struct {
+	remaining int
+	dateSheet *zip.File
+}
 
 type inspectToken func(token xml.Token, parent string) error
 
@@ -124,7 +129,14 @@ func (check *xmlCheck) checkParts(ctx context.Context, entries map[string]*zip.F
 		}
 	}
 	sheet := worksheetCheck{limits: limits}
-	return check.scan(ctx, entries[parts["worksheet"]], "worksheet", sheet.inspect)
+	file := entries[parts["worksheet"]]
+	if err := check.scan(ctx, file, "worksheet", sheet.inspect); err != nil {
+		return err
+	}
+	if sheet.hasISODate {
+		check.dateSheet = file
+	}
+	return nil
 }
 
 func sharedStringTokens(token xml.Token, parent string) error {

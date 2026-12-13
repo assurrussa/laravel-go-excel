@@ -1,10 +1,11 @@
 package excel
 
 import (
+	"bytes"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"strconv"
-	"strings"
 )
 
 const inlineString = "inlineStr"
@@ -15,7 +16,9 @@ type worksheetCheck struct {
 	limits                          Limits
 	row, column, cells              int
 	sheetData, hasValue, hasFormula bool
-	kind, boolean                   string
+	hasISODate                      bool
+	kind                            string
+	value                           []byte
 }
 
 func (w *worksheetCheck) inspect(token xml.Token, parent string) error {
@@ -23,25 +26,65 @@ func (w *worksheetCheck) inspect(token xml.Token, parent string) error {
 	case xml.StartElement:
 		return w.start(elem, parent)
 	case xml.CharData:
-		if w.kind == "b" && parent == "v" {
-			if len(elem) > 32-len(w.boolean) {
-				return fmt.Errorf("%w: invalid boolean cell", ErrInvalid)
+		if parent == "v" && w.kind != "" {
+			// XML can split one value across many tokens. Reuse one bounded
+			// buffer and apply the same UTF-8 byte budget as the row decoder.
+			if len(elem) > 4*w.limits.MaxCellChars-len(w.value) {
+				return fmt.Errorf("%w: cell at row %d, column %d", ErrLimit, w.row, w.column)
 			}
-			w.boolean += string(elem)
+			w.value = append(w.value, elem...)
 		}
 	case xml.EndElement:
-		if elem.Name.Local == "v" && w.kind == "b" {
-			switch strings.TrimSpace(w.boolean) {
-			case "0", "1", "true", "false":
-			default:
-				return fmt.Errorf("%w: invalid boolean cell", ErrInvalid)
-			}
-		}
 		if elem.Name.Local == "c" {
-			w.kind = ""
+			return w.finishCell()
 		}
 	}
 	return nil
+}
+
+func (w *worksheetCheck) finishCell() error {
+	kind := w.kind
+	w.kind = ""
+	value := bytes.TrimSpace(w.value)
+	if w.hasFormula && len(value) == 0 {
+		return fmt.Errorf("%w: missing formula result at row %d, column %d", ErrInvalid, w.row, w.column)
+	}
+	switch kind {
+	case "b":
+		if w.hasValue {
+			switch string(value) {
+			case "0", "1", "true", "false":
+			default:
+				return fmt.Errorf("%w: invalid boolean at row %d, column %d", ErrInvalid, w.row, w.column)
+			}
+		}
+	case "n":
+		if len(value) != 0 && !validDecimal(value) {
+			return fmt.Errorf("%w: invalid number at row %d, column %d", ErrInvalid, w.row, w.column)
+		}
+	}
+	return nil
+}
+
+// ParseFloat also accepts Go literals. Restrict its alphabet to decimal
+// notation, and reject nonzero significands silently rounded down to zero.
+func validDecimal(value []byte) bool {
+	nonzero, exponent := false, false
+	for _, c := range value {
+		switch {
+		case c >= '0' && c <= '9':
+			if !exponent && c != '0' {
+				nonzero = true
+			}
+		case c == 'e' || c == 'E':
+			exponent = true
+		case c == '.' || c == '+' || c == '-':
+		default:
+			return false
+		}
+	}
+	n, err := strconv.ParseFloat(string(value), 64)
+	return err == nil && math.Abs(n) < 1e15 && (n != 0 || !nonzero)
 }
 
 func (w *worksheetCheck) start(el xml.StartElement, parent string) error {
@@ -143,7 +186,11 @@ func (w *worksheetCheck) startCell(el xml.StartElement) error {
 	if kind == "" {
 		kind = "n"
 	}
-	w.column, w.kind, w.boolean = column, kind, ""
+	if kind == "d" {
+		w.hasISODate = true
+	}
+	w.column, w.kind = column, kind
+	w.value = w.value[:0]
 	w.hasValue, w.hasFormula = false, false
 	return nil
 }

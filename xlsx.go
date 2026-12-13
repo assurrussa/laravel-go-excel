@@ -7,56 +7,87 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
+	"iter"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/ka1hung/sheetio"
 )
 
 const maxEntries = 1024
 
+type sheetRow struct {
+	number int
+	cells  []sheetio.Cell
+}
+
 func (in *input) xlsx(ctx context.Context, src io.ReaderAt, size int64) error {
 	l := in.options.Limits
+	check := xmlCheck{remaining: maxXMLTokens}
+	if err := check.checkArchive(ctx, src, size, l); err != nil {
+		return err
+	}
+	// sheetio recovers panics in its callback as file corruption. Pull rows
+	// so application validation and visitors run outside that recovery.
+	next, stop := iter.Pull2(sheetRows(ctx, src, size, l))
+	defer stop()
+	dates, closeDates := isoDates(ctx, check.dateSheet, l)
+	defer closeDates()
+	for {
+		row, err, ok := next()
+		if err != nil || !ok {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The decoder reuses cells on the next pull and omits trailing blanks.
+		values := make([]string, max(len(row.cells), len(in.headers)))
+		for i, c := range row.cells {
+			if c.Kind == sheetio.KindDate && c.Time.Nanosecond() != 0 {
+				values[i] = c.Time.Format("2006-01-02 15:04:05.999999999")
+			} else {
+				values[i] = c.String()
+			}
+		}
+		if err := dates(row.number, values); err != nil {
+			return err
+		}
+		if err := in.row(row.number, values); err != nil {
+			return err
+		}
+	}
+}
+
+func sheetRows(ctx context.Context, src io.ReaderAt, size int64, l Limits) iter.Seq2[sheetRow, error] {
 	limits := sheetio.Limits{
 		MaxFileSize: l.MaxBytes, MaxEntrySize: l.MaxUncompressedBytes, MaxTotalSize: l.MaxUncompressedBytes,
 		MaxEntries: maxEntries, MaxSheets: 1, MaxRows: l.MaxRows, MaxCols: l.MaxColumns,
 		MaxCells: l.MaxCells, MaxCellChars: l.MaxCellChars,
 	}
-	if err := checkArchive(ctx, src, size, l); err != nil {
-		return err
-	}
-	var visitorErr error
-	_, err := sheetio.ReadRows(src, size, &sheetio.ReadOptions{Limits: limits}, func(_ string, n int, cells []sheetio.Cell) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// XLSX omits trailing blanks.
-		values := make([]string, max(len(cells), len(in.headers)))
-		for i, c := range cells {
-			if c.Kind == sheetio.KindNumber && (math.IsNaN(c.Num) || math.Abs(c.Num) >= 1e15) {
-				return fmt.Errorf("%w: unsafe number at row %d, column %d; use text for IDs", ErrInvalid, n+1, i+1)
+	return func(yield func(sheetRow, error) bool) {
+		options := sheetio.ReadOptions{Limits: limits, Location: time.UTC}
+		_, err := sheetio.ReadRows(src, size, &options, func(_ string, n int, cells []sheetio.Cell) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			values[i] = c.String()
+			if !yield(sheetRow{number: n + 1, cells: cells}, nil) {
+				return sheetio.ErrSkipSheet
+			}
+			return nil
+		})
+		if errors.Is(err, sheetio.ErrLimit) {
+			yield(sheetRow{}, fmt.Errorf("%w: %w", ErrLimit, err))
+		} else if err != nil {
+			yield(sheetRow{}, fmt.Errorf("%w: %w", ErrInvalid, err))
 		}
-		visitorErr = in.row(n+1, values)
-		return visitorErr
-	})
-	if visitorErr != nil {
-		return visitorErr
 	}
-	if errors.Is(err, sheetio.ErrLimit) {
-		return fmt.Errorf("%w: %w", ErrLimit, err)
-	}
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	return nil
 }
 
 // Shared strings are loaded before the first row. Resolve the actual part
 // referenced by the workbook instead of trusting a conventional filename.
-func checkArchive(ctx context.Context, src io.ReaderAt, size int64, limits Limits) error {
+func (check *xmlCheck) checkArchive(ctx context.Context, src io.ReaderAt, size int64, limits Limits) error {
 	zr, err := zip.NewReader(src, size)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -82,8 +113,7 @@ func checkArchive(ctx context.Context, src io.ReaderAt, size int64, limits Limit
 	if entries["[Content_Types].xml"] == nil || entries["mimetype"] != nil {
 		return fmt.Errorf("%w: expected XLSX", ErrInvalid)
 	}
-	checker := xmlCheck{remaining: 64 << 20}
-	return checker.checkParts(ctx, entries, limits)
+	return check.checkParts(ctx, entries, limits)
 }
 
 func validPart(name string) bool {

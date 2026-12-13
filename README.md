@@ -26,6 +26,12 @@ Use `excel.CSV` for UTF-8, comma-separated output with LF endings. XLSX
 contains one worksheet with a frozen header. Both formats use the header
 order. A sequence with no rows produces a valid header-only file.
 
+CSV headers must survive an exact round trip. The writer rejects a leading
+BOM in the first header, embedded CRLF pairs and headers that require
+formula protection. It returns `ErrInvalid` before writing any bytes.
+These restrictions apply to column names. Data cells still use the CSV
+protection described below.
+
 - A regular Go `iter.Seq2[excel.Row, error]` works with either format.
   Return a source error as the second iterator value and stop on a false yield.
   A row must have exactly one value per column.
@@ -94,9 +100,27 @@ A validation failure is delivered in `Record.Errors` and processing continues.
 A callback error, cancellation, malformed file or limit violation stops the
 read. Check `errors.Is(err, excel.ErrInvalid)` and `errors.Is(err, excel.ErrLimit)`
 for input problems. Earlier callbacks may have run when a later row fails.
-Validate the whole file before committing business changes. The package
-does not execute formulas. Existing XLSX formula cells can expose a cached
-value from their source application. Treat those values as untrusted.
+For CSV, a source that ends before its declared size returns an error
+matching both `io.ErrUnexpectedEOF` and `excel.ErrInvalid`. A complete
+record at the declared end needs no trailing newline. Validate the
+whole file before committing business changes. Panics in application
+validators and visitors propagate to the caller in both formats.
+
+### XLSX values
+
+- The reader never executes formulas. A formula requires a nonblank cached
+  result. Missing results fail with `ErrInvalid` and the row and column
+  before any records are delivered. Zero and false are valid results.
+  Treat cached values as untrusted and potentially stale.
+- Numeric cells use decimal or scientific notation. The reader rejects
+  hexadecimal literals, digit separators and nonzero numbers that would
+  round to zero. For exact decimal spelling, store the value as text.
+- ISO date cells (`t="d"`) keep the original text, including the UTC
+  offset and fractional seconds. Only sheets with ISO dates require an
+  additional streaming pass. The reader retains one pending date cell.
+  Numeric Excel dates have no time zone. They use the workbook's date
+  system and are returned as calendar dates or wall times with up to
+  millisecond precision, independent of the server's local time zone.
 
 ### Default read limits
 

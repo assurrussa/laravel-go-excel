@@ -74,6 +74,9 @@ func Write(ctx context.Context, dst io.Writer, format Format, headers []string, 
 	}
 	header := make(Row, len(headers))
 	for i, h := range headers {
+		if format == CSV && !stableCSVHeader(i, h) {
+			return fmt.Errorf("%w: CSV would change header at column %d", ErrInvalid, i+1)
+		}
 		header[i] = h
 	}
 	if err := enc.write(header); err != nil {

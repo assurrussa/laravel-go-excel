@@ -97,7 +97,13 @@ func Read(ctx context.Context, src io.ReaderAt, size int64, format Format, optio
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		return src.ReadAt(p, offset)
+		n, err := src.ReadAt(p, offset)
+		// csv.Reader treats EOF as a valid end of the last unquoted field.
+		// A short source must fail before that field reaches the visitor.
+		if format == CSV && int64(n) < size-offset && errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		return n, err
 	})
 	switch format {
 	case CSV:
@@ -163,7 +169,11 @@ func (in *input) row(number int, values []string) error {
 
 func (in *input) csv(ctx context.Context, src io.Reader) error {
 	b := bufio.NewReader(src)
-	if prefix, _ := b.Peek(3); string(prefix) == "\ufeff" {
+	prefix, err := b.Peek(3)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if string(prefix) == "\ufeff" {
 		if _, err := b.Discard(3); err != nil {
 			return err
 		}

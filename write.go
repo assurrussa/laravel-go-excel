@@ -109,6 +109,13 @@ func invalidXMLRune(r rune) bool {
 
 func (e *xlsxEncoder) finish() error { return e.writer.Close() }
 
+// The first BOM and CRLF are normalized on read. Formula protection
+// inserts a tab on write. None of those changes may rename a column.
+func stableCSVHeader(index int, name string) bool {
+	return (index != 0 || !strings.HasPrefix(name, "\ufeff")) &&
+		!strings.Contains(name, "\r\n") && csvText(name) == name
+}
+
 func csvText(s string) string {
 	trimmed := strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 	first, _ := utf8.DecodeRuneInString(trimmed)
