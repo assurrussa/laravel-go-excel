@@ -95,8 +95,14 @@ func (e *xlsxEncoder) write(row Row) error {
 		if c.Kind == sheetio.KindNumber && math.Abs(c.Num) >= 1e15 {
 			return fmt.Errorf("%w: unsafe number at column %d; use text for IDs", ErrInvalid, i+1)
 		}
-		if c.Kind == sheetio.KindString && strings.IndexFunc(c.Str, invalidXMLRune) >= 0 {
-			return fmt.Errorf("%w: invalid XML character at column %d", ErrInvalid, i+1)
+		if c.Kind == sheetio.KindString {
+			if strings.IndexFunc(c.Str, invalidXMLRune) >= 0 {
+				return fmt.Errorf("%w: invalid XML character at column %d", ErrInvalid, i+1)
+			}
+			c.Str = encodeXString(c.Str)
+			if len(c.Str) > maxRunes && utf8.RuneCountInString(c.Str) > maxRunes {
+				return fmt.Errorf("%w: escaped XLSX text at column %d", ErrLimit, i+1)
+			}
 		}
 		e.buffer[i] = c
 	}

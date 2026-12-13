@@ -108,6 +108,13 @@ validators and visitors propagate to the caller in both formats.
 
 ### XLSX values
 
+- Headers and text cells use [ST_Xstring](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/d34ae755-c53f-4a44-a363-c6dd3ee018a4).
+  A literal `_x0041_` is stored as `_x005F_x0041_`. The reader decodes
+  shared strings, inline text and cached string results once before
+  checking headers, counting characters or validating values. A real
+  carriage return is stored as `_x000D_`. An unpaired UTF-16 surrogate
+  fails with `ErrInvalid`. The underlying XLSX writer also limits each
+  escaped string to 32,767 characters. Exceeding it returns `ErrLimit`.
 - The reader never executes formulas. A formula requires a nonblank cached
   result. Missing results fail with `ErrInvalid` and the row and column
   before any records are delivered. Zero and false are valid results.
@@ -116,8 +123,8 @@ validators and visitors propagate to the caller in both formats.
   hexadecimal literals, digit separators and nonzero numbers that would
   round to zero. For exact decimal spelling, store the value as text.
 - ISO date cells (`t="d"`) keep the original text, including the UTC
-  offset and fractional seconds. Only sheets with ISO dates require an
-  additional streaming pass. The reader retains one pending date cell.
+  offset and fractional seconds. Sheets with ISO dates or escaped text use an
+  additional streaming pass. The reader retains one pending cell.
   Numeric Excel dates have no time zone. They use the workbook's date
   system and are returned as calendar dates or wall times with up to
   millisecond precision, independent of the server's local time zone.
@@ -149,7 +156,8 @@ ambiguous or external workbook relationships. Limits for that pass are
 The internal
 [sheetio v0.1.0](https://pkg.go.dev/github.com/ka1hung/sheetio@v0.1.0)
 reader streams data rows and retains its shared string table. Account for
-that table when setting the byte budget.
+that table and the decoded replacements for escaped shared strings when
+setting the byte budget.
 
 ## Verification
 

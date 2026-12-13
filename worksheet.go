@@ -8,7 +8,10 @@ import (
 	"strconv"
 )
 
-const inlineString = "inlineStr"
+const (
+	inlineString = "inlineStr"
+	stringResult = "str"
+)
 
 // sheetio selects the last value at a coordinate. Check positions and scalar
 // values first so ambiguous cells cannot silently change an imported record.
@@ -16,20 +19,31 @@ type worksheetCheck struct {
 	limits                          Limits
 	row, column, cells              int
 	sheetData, hasValue, hasFormula bool
-	hasISODate                      bool
+	hasOriginal                     bool
+	original                        string
+	shared                          map[int]string
+	runs                            textRuns
 	kind                            string
 	value                           []byte
 }
 
 func (w *worksheetCheck) inspect(token xml.Token, parent string) error {
+	if w.kind == inlineString {
+		if err := w.runs.inspect(token, parent, w.limits.MaxCellChars); err != nil {
+			return fmt.Errorf("row %d, column %d: %w", w.row, w.column, err)
+		}
+	}
 	switch elem := token.(type) {
 	case xml.StartElement:
 		return w.start(elem, parent)
 	case xml.CharData:
 		if parent == "v" && w.kind != "" {
-			// XML can split one value across many tokens. Reuse one bounded
-			// buffer and apply the same UTF-8 byte budget as the row decoder.
-			if len(elem) > 4*w.limits.MaxCellChars-len(w.value) {
+			// Only string results can carry two UTF-16 escapes per rune.
+			budget := 4 * w.limits.MaxCellChars
+			if w.kind == stringResult {
+				budget = 2 * xUnit * w.limits.MaxCellChars
+			}
+			if len(elem) > budget-len(w.value) {
 				return fmt.Errorf("%w: cell at row %d, column %d", ErrLimit, w.row, w.column)
 			}
 			w.value = append(w.value, elem...)
@@ -45,7 +59,18 @@ func (w *worksheetCheck) inspect(token xml.Token, parent string) error {
 func (w *worksheetCheck) finishCell() error {
 	kind := w.kind
 	w.kind = ""
+	text, err := w.originalText(kind)
+	if err != nil {
+		return fmt.Errorf("row %d, column %d: %w", w.row, w.column, err)
+	}
+	w.original = text
 	value := bytes.TrimSpace(w.value)
+	if text != "" {
+		w.hasOriginal = true
+		if w.hasFormula {
+			value = bytes.TrimSpace([]byte(text))
+		}
+	}
 	if w.hasFormula && len(value) == 0 {
 		return fmt.Errorf("%w: missing formula result at row %d, column %d", ErrInvalid, w.row, w.column)
 	}
@@ -64,6 +89,29 @@ func (w *worksheetCheck) finishCell() error {
 		}
 	}
 	return nil
+}
+
+// Preserve values that sheetio would normalize or leave escaped.
+func (w *worksheetCheck) originalText(kind string) (string, error) {
+	switch kind {
+	case "d":
+		return string(w.value), nil
+	case stringResult:
+		if bytes.Contains(w.value, []byte("_x")) {
+			return decodeXString(string(w.value))
+		}
+	case inlineString:
+		if w.runs.changed {
+			return string(w.runs.value), nil
+		}
+	case "s":
+		if len(w.shared) != 0 {
+			if n, err := strconv.Atoi(string(bytes.TrimSpace(w.value))); err == nil {
+				return w.shared[n], nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // ParseFloat also accepts Go literals. Restrict its alphabet to decimal
@@ -172,7 +220,7 @@ func (w *worksheetCheck) startCell(el xml.StartElement) error {
 				return fmt.Errorf("%w: duplicate cell type", ErrInvalid)
 			}
 			switch attr.Value {
-			case "n", "s", inlineString, "str", "d", "b", "e":
+			case "n", "s", inlineString, stringResult, "d", "b", "e":
 				kind = attr.Value
 			default:
 				return fmt.Errorf("%w: unknown cell type", ErrInvalid)
@@ -186,8 +234,8 @@ func (w *worksheetCheck) startCell(el xml.StartElement) error {
 	if kind == "" {
 		kind = "n"
 	}
-	if kind == "d" {
-		w.hasISODate = true
+	if kind == inlineString {
+		w.runs.reset()
 	}
 	w.column, w.kind = column, kind
 	w.value = w.value[:0]

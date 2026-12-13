@@ -17,8 +17,9 @@ const maxXMLTokens = 64 << 20
 // sheetio uses RawToken for large worksheets and shared strings. Validate
 // the XML as a stream first so that truncation cannot look like a valid EOF.
 type xmlCheck struct {
-	remaining int
-	dateSheet *zip.File
+	remaining   int
+	sourceSheet *zip.File
+	shared      map[int]string
 }
 
 type inspectToken func(token xml.Token, parent string) error
@@ -119,7 +120,7 @@ func (check *xmlCheck) checkParts(ctx context.Context, entries map[string]*zip.F
 		if f := entries[name]; f != nil && f.UncompressedSize64 > uint64(limits.MaxSharedStringsBytes) {
 			return fmt.Errorf("%w: shared strings", ErrLimit)
 		}
-		if err := check.scan(ctx, entries[name], "sst", sharedStringTokens); err != nil {
+		if err := check.scan(ctx, entries[name], "sst", check.sharedStrings(limits)); err != nil {
 			return err
 		}
 	}
@@ -128,20 +129,13 @@ func (check *xmlCheck) checkParts(ctx context.Context, entries map[string]*zip.F
 			return err
 		}
 	}
-	sheet := worksheetCheck{limits: limits}
+	sheet := worksheetCheck{limits: limits, shared: check.shared}
 	file := entries[parts["worksheet"]]
 	if err := check.scan(ctx, file, "worksheet", sheet.inspect); err != nil {
 		return err
 	}
-	if sheet.hasISODate {
-		check.dateSheet = file
-	}
-	return nil
-}
-
-func sharedStringTokens(token xml.Token, parent string) error {
-	if el, ok := token.(xml.StartElement); ok && el.Name.Local == "si" && parent != "sst" {
-		return fmt.Errorf("%w: misplaced shared string", ErrInvalid)
+	if sheet.hasOriginal {
+		check.sourceSheet = file
 	}
 	return nil
 }

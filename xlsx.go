@@ -32,8 +32,8 @@ func (in *input) xlsx(ctx context.Context, src io.ReaderAt, size int64) error {
 	// so application validation and visitors run outside that recovery.
 	next, stop := iter.Pull2(sheetRows(ctx, src, size, l))
 	defer stop()
-	dates, closeDates := isoDates(ctx, check.dateSheet, l)
-	defer closeDates()
+	restore, closeValues := check.originalValues(ctx, l)
+	defer closeValues()
 	for {
 		row, err, ok := next()
 		if err != nil || !ok {
@@ -51,7 +51,7 @@ func (in *input) xlsx(ctx context.Context, src io.ReaderAt, size int64) error {
 				values[i] = c.String()
 			}
 		}
-		if err := dates(row.number, values); err != nil {
+		if err := restore(row.number, values); err != nil {
 			return err
 		}
 		if err := in.row(row.number, values); err != nil {
@@ -61,10 +61,14 @@ func (in *input) xlsx(ctx context.Context, src io.ReaderAt, size int64) error {
 }
 
 func sheetRows(ctx context.Context, src io.ReaderAt, size int64, l Limits) iter.Seq2[sheetRow, error] {
+	// sheetio v0.1.0 budgets four bytes per character before decoding.
+	// A supplementary rune may take two escapes. input.row enforces the
+	// requested character limit on the decoded text.
+	wireBytes := 2 * xUnit * l.MaxCellChars
 	limits := sheetio.Limits{
 		MaxFileSize: l.MaxBytes, MaxEntrySize: l.MaxUncompressedBytes, MaxTotalSize: l.MaxUncompressedBytes,
 		MaxEntries: maxEntries, MaxSheets: 1, MaxRows: l.MaxRows, MaxCols: l.MaxColumns,
-		MaxCells: l.MaxCells, MaxCellChars: l.MaxCellChars,
+		MaxCells: l.MaxCells, MaxCellChars: (wireBytes + 3) / 4,
 	}
 	return func(yield func(sheetRow, error) bool) {
 		options := sheetio.ReadOptions{Limits: limits, Location: time.UTC}
