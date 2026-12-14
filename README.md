@@ -26,6 +26,23 @@ Use `excel.CSV` for UTF-8, comma-separated output with LF endings. XLSX
 contains one worksheet with a frozen header. Both formats use the header
 order. A sequence with no rows produces a valid header-only file.
 
+For a different CSV separator, set the same `CSVDelimiter` when exporting
+and reading the file:
+
+```go
+headers := []string{"id", "name", "price"}
+format := excel.FormatOptions{CSVDelimiter: ';'}
+err := excel.WriteWithOptions(ctx, dst, excel.CSV, headers, format, rows)
+// To read that file, pass the same format options:
+// excel.ReadWithOptions(ctx, file, size, excel.CSV, excel.ReadOptions{Headers: headers}, format, visit)
+```
+
+The original `Write` and `Read` still use a comma, as do zero-value format options.
+Any printable ASCII character except a double quote is
+supported, as is tab. For example, use `;`, `.`, or `|`. Delimiters are not
+detected automatically and do not change number formatting. Setting a nonzero
+delimiter for XLSX or choosing an unsupported delimiter returns `ErrInvalid`.
+
 CSV headers must survive an exact round trip. The writer rejects a leading
 BOM in the first header, embedded CRLF pairs and headers that require
 formula protection. It returns `ErrInvalid` before writing any bytes.
