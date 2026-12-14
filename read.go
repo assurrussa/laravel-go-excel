@@ -77,12 +77,25 @@ type input struct {
 // rows with validation errors. A malformed file, limit violation or error
 // returned by visit stops the read. Size must be the actual byte length.
 // A successful callback does not mean the rest of the file is valid.
+// CSV uses a comma. Use ReadWithOptions for a different separator.
 func Read(ctx context.Context, src io.ReaderAt, size int64, format Format, options ReadOptions, visit func(Record) error) error {
+	return ReadWithOptions(ctx, src, size, format, options, FormatOptions{}, visit)
+}
+
+// ReadWithOptions has the same contract as Read with explicit format options.
+func ReadWithOptions(
+	ctx context.Context, src io.ReaderAt, size int64,
+	format Format, options ReadOptions, codec FormatOptions, visit func(Record) error,
+) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if src == nil || visit == nil || size < 0 {
 		return fmt.Errorf("%w: missing source, size or visitor", ErrInvalid)
+	}
+	delimiter, err := csvDelimiter(format, codec.CSVDelimiter)
+	if err != nil {
+		return err
 	}
 	limits, err := options.Limits.normalized()
 	if err != nil {
@@ -107,7 +120,7 @@ func Read(ctx context.Context, src io.ReaderAt, size int64, format Format, optio
 	})
 	switch format {
 	case CSV:
-		err = in.csv(ctx, io.NewSectionReader(source, 0, size))
+		err = in.csv(ctx, io.NewSectionReader(source, 0, size), delimiter)
 	case XLSX:
 		err = in.xlsx(ctx, source, size)
 	default:
@@ -167,7 +180,7 @@ func (in *input) row(number int, values []string) error {
 	return in.visit(row)
 }
 
-func (in *input) csv(ctx context.Context, src io.Reader) error {
+func (in *input) csv(ctx context.Context, src io.Reader, delimiter byte) error {
 	b := bufio.NewReader(src)
 	prefix, err := b.Peek(3)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -178,7 +191,8 @@ func (in *input) csv(ctx context.Context, src io.Reader) error {
 			return err
 		}
 	}
-	reader := csv.NewReader(&csvGuard{reader: b, limits: in.options.Limits})
+	reader := csv.NewReader(&csvGuard{reader: b, limits: in.options.Limits, delimiter: delimiter})
+	reader.Comma = rune(delimiter)
 	reader.FieldsPerRecord = -1
 	for number := 1; ; number++ {
 		if err := ctx.Err(); err != nil {
@@ -197,12 +211,13 @@ func (in *input) csv(ctx context.Context, src io.Reader) error {
 	}
 }
 
-// Reject overwide records before encoding/csv allocates one entry per comma.
-// Quoted commas and line breaks stay in their field. The CSV decoder owns
+// Reject overwide records before encoding/csv allocates one entry per field.
+// Quoted separators and line breaks stay in their field. The CSV decoder owns
 // syntax validation and handles escaped quote pairs.
 type csvGuard struct {
 	reader            io.Reader
 	limits            Limits
+	delimiter         byte
 	quoted            bool
 	separators, bytes int
 }
@@ -213,7 +228,7 @@ func (g *csvGuard) Read(p []byte) (int, error) {
 		if c == '"' {
 			g.quoted = !g.quoted
 		}
-		if !g.quoted && (c == ',' || c == '\n') {
+		if !g.quoted && (c == g.delimiter || c == '\n') {
 			if c == '\n' {
 				g.separators = 0
 			} else {

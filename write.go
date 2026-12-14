@@ -24,10 +24,12 @@ type xlsxEncoder struct {
 	buffer []sheetio.Cell
 }
 
-func newEncoder(dst io.Writer, format Format, width int) (encoder, error) {
+func newEncoder(dst io.Writer, format Format, width int, delimiter byte) (encoder, error) {
 	switch format {
 	case CSV:
-		return &csvEncoder{csv.NewWriter(dst), dst, make([]string, width)}, nil
+		writer := csv.NewWriter(dst)
+		writer.Comma = rune(delimiter)
+		return &csvEncoder{writer, dst, make([]string, width)}, nil
 	case XLSX:
 		writer, err := sheetio.NewStreamWriter(dst, sheetio.FormatXLSX, nil, []sheetio.SheetDef{{Name: "Data", FreezeRows: 1}})
 		if err != nil {

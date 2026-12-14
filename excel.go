@@ -25,6 +25,13 @@ var (
 	ErrLimit   = errors.New("excel: limit exceeded")
 )
 
+// FormatOptions configures format-specific encoding and decoding.
+type FormatOptions struct {
+	// CSVDelimiter is a printable ASCII character other than a double
+	// quote, or a tab. Zero selects a comma. A nonzero value is invalid for XLSX.
+	CSVDelimiter rune
+}
+
 // Row is one ordered record. A nil value represents an empty cell.
 type Row []any
 
@@ -33,6 +40,21 @@ const (
 	maxRunes   = 32767
 	maxRows    = 1048576 // includes the header
 )
+
+// Keep delimiters byte-sized so the CSV reader's allocation guard and the
+// codec recognize the same separator even when the source is read in chunks.
+func csvDelimiter(format Format, value rune) (byte, error) {
+	if value == 0 {
+		return ',', nil
+	}
+	if format != CSV {
+		return 0, fmt.Errorf("%w: CSV delimiter requires CSV format", ErrInvalid)
+	}
+	if value != '\t' && (value < ' ' || value > '~' || value == '"') {
+		return 0, fmt.Errorf("%w: CSV delimiter must be printable ASCII other than a double quote, or a tab", ErrInvalid)
+	}
+	return byte(value), nil
+}
 
 func checkHeader(headers []string) error {
 	if len(headers) == 0 {
@@ -56,9 +78,17 @@ type encoder interface {
 	finish() error
 }
 
-// Write streams a header and rows into dst. On error, discard the partial
-// output. Write never closes dst or buffers a complete workbook.
+// Write streams a header and rows into dst using the default options.
+// On error, discard the partial output. Write never closes dst.
 func Write(ctx context.Context, dst io.Writer, format Format, headers []string, rows iter.Seq2[Row, error]) error {
+	return WriteWithOptions(ctx, dst, format, headers, FormatOptions{}, rows)
+}
+
+// WriteWithOptions streams a header and rows into dst without buffering a
+// complete workbook. On error, discard the partial output. It never closes dst.
+func WriteWithOptions(
+	ctx context.Context, dst io.Writer, format Format, headers []string, options FormatOptions, rows iter.Seq2[Row, error],
+) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -68,7 +98,11 @@ func Write(ctx context.Context, dst io.Writer, format Format, headers []string, 
 	if err := checkHeader(headers); err != nil {
 		return err
 	}
-	enc, err := newEncoder(dst, format, len(headers))
+	delimiter, err := csvDelimiter(format, options.CSVDelimiter)
+	if err != nil {
+		return err
+	}
+	enc, err := newEncoder(dst, format, len(headers), delimiter)
 	if err != nil {
 		return err
 	}
